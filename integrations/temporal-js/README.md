@@ -57,6 +57,28 @@ const worker = await Worker.create({
 });
 ```
 
+## Activity summary links
+
+To open an Activity's Braintrust span from the Temporal Web UI Timeline, enable
+summary links on the client and install the plugin on the Workflow and Activity
+Workers as in the quickstart.
+
+```typescript
+const plugin = new BraintrustTemporalPlugin({ activitySummaryLinks: true });
+```
+
+Start the Workflow inside a Braintrust project trace. For each regular Activity
+scheduled directly by that Workflow without a summary, the plugin adds a
+**View Braintrust trace** link to the first attempt in project Logs. Retries
+get their own spans. A supplied summary, including an empty string, takes
+precedence. Local Activities and Activities in child Workflows do not inherit
+this option.
+
+The option is off by default. When enabled, the client resolves the current
+span's project permalink during Workflow start or signal-with-start. If that
+lookup fails or the link exceeds Temporal's default 400-byte summary payload
+limit, the Activity is scheduled without a generated summary.
+
 ## Workflow Interceptors
 
 This package also exports workflow interceptors that are loaded into the Temporal workflow isolate:

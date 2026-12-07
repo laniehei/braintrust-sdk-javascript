@@ -12,6 +12,7 @@ import {
   WorkflowExecuteInput,
   Next,
   proxySinks,
+  workflowInfo,
   uuid4,
 } from "@temporalio/workflow";
 import type {
@@ -26,6 +27,10 @@ import {
   deserializeTraceContext,
   serializeTraceContext,
   withParentSpanId,
+  LINK_PREFIX_HEADER,
+  SPAN_ID_HEADER,
+  serializeHeaderValue,
+  deserializeHeaderValue,
 } from "./utils";
 
 const { braintrust } = proxySinks<BraintrustSinks>();
@@ -35,6 +40,7 @@ const { braintrust } = proxySinks<BraintrustSinks>();
  * Created per-workflow by the factory function to avoid global state issues.
  */
 interface WorkflowSpanState {
+  activityLinks?: { prefix: string; spanIdSeed: bigint };
   parentContext: PropagationContext | undefined;
   spanId: string | undefined;
 }
@@ -51,9 +57,17 @@ class BraintrustWorkflowInboundInterceptor implements WorkflowInboundCallsInterc
 
     // Store for the outbound interceptor to forward to activities
     this.state.parentContext = parentContext;
-
-    // Generate a deterministic spanId for the workflow span
     this.state.spanId = uuid4().replace(/-/g, "").slice(0, 16);
+    const prefix = deserializeHeaderValue(input.headers[LINK_PREFIX_HEADER]);
+    if (parentContext && prefix && /^https?:\/\/[^\s<>()]+&s=$/.test(prefix)) {
+      const runBits = workflowInfo().runId.replace(/-/g, "").slice(-16);
+      if (/^[89ab][0-9a-f]{15}$/i.test(runBits)) {
+        this.state.activityLinks = {
+          prefix,
+          spanIdSeed: BigInt("0x" + runBits),
+        };
+      }
+    }
 
     // Create workflow span via sink (only called if not replaying)
     // NOTE: WorkflowInfo is injected automatically by the runtime
@@ -85,13 +99,23 @@ class BraintrustWorkflowOutboundInterceptor implements WorkflowOutboundCallsInte
     input: ActivityInput,
     next: Next<WorkflowOutboundCallsInterceptor, "scheduleActivity">,
   ) {
-    return next({
-      ...input,
-      headers: {
-        ...input.headers,
-        ...this.getHeaders(),
-      },
-    });
+    const headers = { ...input.headers, ...this.getHeaders() };
+    let options = input.options;
+    const links = this.state.activityLinks;
+    if (links && headers.traceparent && options.summary === undefined) {
+      // Mix the 32-bit Activity sequence into the run UUID’s low 64 bits. This
+      // keeps IDs distinct across schedules and resets without consuming Workflow randomness.
+      const spanId = (links.spanIdSeed ^ BigInt(input.seq))
+        .toString(16)
+        .padStart(16, "0");
+      const summary = `[View Braintrust trace](${links.prefix}${spanId})`;
+      // Temporal's default UserMetadata.summary limit is 400 JSON payload bytes.
+      if (new TextEncoder().encode(JSON.stringify(summary)).length <= 400) {
+        options = { ...options, summary };
+        headers[SPAN_ID_HEADER] = serializeHeaderValue(spanId);
+      }
+    }
+    return next({ ...input, options, headers });
   }
 
   scheduleLocalActivity(

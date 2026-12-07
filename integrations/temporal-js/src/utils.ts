@@ -1,6 +1,9 @@
 import type { Payload } from "@temporalio/common";
 import type { PropagationContext } from "braintrust";
 
+export const LINK_PREFIX_HEADER = "braintrust-activity-logs-prefix";
+export const SPAN_ID_HEADER = "braintrust-activity-span-id";
+
 const TRACE_CONTEXT_HEADERS = ["traceparent", "tracestate", "baggage"] as const;
 
 export function serializeHeaderValue(value: string): Payload {
@@ -20,7 +23,8 @@ export function deserializeHeaderValue(
   }
   try {
     const decoded = new TextDecoder().decode(payload.data);
-    return JSON.parse(decoded);
+    const value: unknown = JSON.parse(decoded);
+    return typeof value === "string" ? value : undefined;
   } catch {
     return undefined;
   }

@@ -3,13 +3,15 @@ import type { WorkflowStartInput } from "@temporalio/client";
 import type { ActivityInput } from "@temporalio/workflow";
 import { beforeEach, expect, test, vi } from "vite-plus/test";
 import { createBraintrustActivityInterceptor } from "./interceptors";
-import { BraintrustTemporalPlugin } from "./plugin";
+import { createBraintrustTemporalPlugin } from "./plugin";
 import { serializeHeaderValue } from "./utils";
 import { interceptors } from "./workflow-interceptors";
 
 const sdk = vi.hoisted(() => ({
   permalink: vi.fn<() => Promise<string>>(),
   startSpan: vi.fn<(options: { spanId?: string }) => unknown>(),
+  runId: "ba4158fe-a258-4eb9-8a17-e85da4bfdf99",
+  uuid4: vi.fn(() => "00000000-0000-4000-8000-000000000001"),
   traceId: "a".repeat(32),
   project: { name: "My Project", id: "project-id" },
 }));
@@ -30,13 +32,15 @@ vi.mock("@temporalio/workflow", () => ({
   proxySinks: () => ({
     braintrust: { workflowStarted: vi.fn(), workflowCompleted: vi.fn() },
   }),
-  uuid4: () => "00000000-0000-4000-8000-000000000001",
+  workflowInfo: () => ({ runId: sdk.runId }),
+  uuid4: sdk.uuid4,
 }));
 
 beforeEach(() => {
   vi.clearAllMocks();
+  sdk.runId = "ba4158fe-a258-4eb9-8a17-e85da4bfdf99";
   sdk.permalink.mockResolvedValue(
-    "https://braintrust.dev/app/org/object?object_id=project-id&id=row",
+    "https://braintrust.dev/app/org/object?object_type=project_logs&object_id=project-id&id=row",
   );
   sdk.project.name = "My Project";
   sdk.startSpan.mockReturnValue({ log: vi.fn(), end: vi.fn() });
@@ -46,11 +50,10 @@ async function schedule(
   options?: { activitySummaryLinks: boolean },
   summary?: string,
   method: "start" | "signalWithStart" = "start",
+  seq = 1,
 ) {
-  const Plugin: new (options?: {
-    activitySummaryLinks: boolean;
-  }) => BraintrustTemporalPlugin = BraintrustTemporalPlugin;
-  const client = new Plugin(options).configureClient({}).interceptors?.workflow;
+  const client = createBraintrustTemporalPlugin(options).configureClient({})
+    .interceptors?.workflow;
   if (!Array.isArray(client)) throw Error("Expected a client interceptor");
   const headers = { custom: serializeHeaderValue("keep") };
   const input = {
@@ -72,7 +75,7 @@ async function schedule(
         {
           activityType: "generate",
           args: [],
-          seq: 1,
+          seq,
           headers,
           options: { startToCloseTimeout: "10s", summary },
         },
@@ -107,6 +110,49 @@ test("a permalink lookup failure leaves the Activity schedulable", async () => {
 test("omits a link that exceeds the summary payload budget", async () => {
   sdk.project.name = "é".repeat(100);
   expect((await schedule(enabled)).options.summary).toBeUndefined();
+});
+
+test.each([
+  ["object_type", "experiment"],
+  ["object_id", "another project"],
+  ["id", "another row"],
+])("skips a permalink with a mismatched %s", async (key, value) => {
+  const url = new URL(await sdk.permalink());
+  url.searchParams.set(key, value);
+  sdk.permalink.mockResolvedValueOnce(url.href);
+  expect((await schedule(enabled)).options.summary).toBeUndefined();
+});
+
+test("escapes Markdown delimiters in the project path", async () => {
+  sdk.project.name = "Agent) / QA";
+  expect((await schedule(enabled)).options.summary).toContain(
+    "/p/Agent%29%20%2F%20QA/logs?",
+  );
+});
+
+test("keeps the 400-byte JSON limit inclusive", async () => {
+  sdk.project.name = "P";
+  const sample = (await schedule(enabled)).options.summary!;
+  sdk.project.name += "x".repeat(
+    400 - Buffer.byteLength(JSON.stringify(sample)),
+  );
+  const atLimit = (await schedule(enabled)).options.summary;
+  expect(Buffer.byteLength(JSON.stringify(atLimit))).toBe(400);
+  sdk.project.name += "x";
+  expect((await schedule(enabled)).options.summary).toBeUndefined();
+});
+
+test("assigns each schedule a replay-stable ID without an extra Workflow UUID draw", async () => {
+  const first = await schedule(enabled);
+  expect(sdk.uuid4).toHaveBeenCalledTimes(1); // the existing Workflow span
+  expect((await schedule(enabled)).options.summary).toBe(first.options.summary);
+  expect(
+    (await schedule(enabled, undefined, "start", 2)).options.summary,
+  ).not.toBe(first.options.summary);
+  sdk.runId = "c20d24ae-e8b3-4981-bd2a-a50914d8f355";
+  expect((await schedule(enabled)).options.summary).not.toBe(
+    first.options.summary,
+  );
 });
 
 test.each(["start", "signalWithStart"] as const)(

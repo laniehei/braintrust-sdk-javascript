@@ -14,6 +14,11 @@ import { createBraintrustSinks } from "./sinks";
 // Add the workflow interceptor package specifier so the Temporal bundler can include it
 const WORKFLOW_INTERCEPTORS_SPEC = "@braintrust/temporal/workflow-interceptors";
 
+interface BraintrustTemporalPluginOptions {
+  /** Add a link to the first attempt's Braintrust span to Activities scheduled without a summary. */
+  activitySummaryLinks?: boolean;
+}
+
 /**
  * A Braintrust plugin for Temporal that automatically instruments
  * workflows and activities with tracing spans.
@@ -47,6 +52,8 @@ const WORKFLOW_INTERCEPTORS_SPEC = "@braintrust/temporal/workflow-interceptors";
  * ```
  */
 export class BraintrustTemporalPlugin implements ClientPlugin, WorkerPlugin {
+  constructor(private readonly options: BraintrustTemporalPluginOptions = {}) {}
+
   get name(): string {
     return "braintrust";
   }
@@ -59,7 +66,9 @@ export class BraintrustTemporalPlugin implements ClientPlugin, WorkerPlugin {
     options: Omit<ClientOptions, "plugins">,
   ): Omit<ClientOptions, "plugins"> {
     const existing = options.interceptors?.workflow;
-    const braintrustInterceptor = createBraintrustClientInterceptor();
+    const braintrustInterceptor = createBraintrustClientInterceptor(
+      this.options.activitySummaryLinks,
+    );
 
     let workflow:
       | WorkflowClientInterceptors
@@ -128,6 +137,8 @@ export class BraintrustTemporalPlugin implements ClientPlugin, WorkerPlugin {
  * const worker = await Worker.create({ plugins: [plugin], ... });
  * ```
  */
-export function createBraintrustTemporalPlugin(): BraintrustTemporalPlugin {
-  return new BraintrustTemporalPlugin();
+export function createBraintrustTemporalPlugin(
+  options?: BraintrustTemporalPluginOptions,
+): BraintrustTemporalPlugin {
+  return new BraintrustTemporalPlugin(options);
 }
