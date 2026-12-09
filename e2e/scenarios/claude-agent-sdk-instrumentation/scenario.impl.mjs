@@ -5,8 +5,15 @@ import {
 } from "../../helpers/provider-runtime.mjs";
 import { z } from "zod";
 
+// These scenarios assert foreground subagent ordering and aggregated usage.
+if (
+  process.env.CLAUDE_AGENT_SDK_PACKAGE_NAME === "claude-agent-sdk-v0-latest"
+) {
+  process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS = "1";
+}
+
 const CLAUDE_AGENT_MODEL = "claude-haiku-4-5";
-const CLAUDE_AGENT_TOP_LEVEL_MODEL = "claude-sonnet-4-5";
+const CLAUDE_AGENT_TOP_LEVEL_MODEL = "claude-sonnet-5-5";
 
 export const ROOT_NAME = "claude-agent-sdk-root";
 export const SCENARIO_NAME = "claude-agent-sdk-traces";
@@ -246,6 +253,11 @@ async function runClaudeAgentSDKScenario({ decorateSDK, sdk }) {
                 },
                 allowedTools: ["Agent", "Bash"],
                 model: CLAUDE_AGENT_TOP_LEVEL_MODEL,
+                // The pinned CLI otherwise sends a legacy thinking budget.
+                ...(process.env.CLAUDE_AGENT_SDK_PACKAGE_NAME ===
+                "claude-agent-sdk-v0"
+                  ? { thinking: { type: "disabled" } }
+                  : {}),
                 permissionMode: "bypassPermissions",
               },
             }),
